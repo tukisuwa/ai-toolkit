@@ -1,17 +1,50 @@
 """Run from repository root with python -m unittest testing.test_moss_canvas."""
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import torch
+from safetensors.torch import save_file
 
 from extensions_built_in.diffusion_models.moss_image import MossImageModel
 from extensions_built_in.diffusion_models.moss_image.src.canvas_pair import canvas_pair_layout
+from extensions_built_in.diffusion_models.moss_image.src.frozen_lora import install_frozen_loras
 from extensions_built_in.diffusion_models.moss_image.src.canvas_set import canvas_set_layout, canvas_fixed_layout
 from extensions_built_in.diffusion_models.moss_image.src.transformer import MossImageParams, MossImageTransformer
 from toolkit.models.v2.vae.flux2_kl import AutoEncoder
 
 
 class CanvasTest(unittest.TestCase):
+    def test_frozen_qkv_without_weight_materialization(self):
+        class PackedLinear(torch.nn.Linear):
+            def __init__(self):
+                torch.nn.Module.__init__(self)
+                self.in_features, self.out_features = 2, 6
+                self.register_buffer("packed", torch.zeros(6, 2, dtype=torch.int8))
+
+            @property
+            def weight(self):
+                raise AssertionError("unexpected dequantization")
+
+            def forward(self, x):
+                return x @ self.packed.float().T
+
+        model = torch.nn.Module()
+        model.dtype = torch.float32
+        model.proj = torch.nn.ModuleDict({"qkv": PackedLinear()})
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "adapter.safetensors"
+            save_file({"proj.k.lora_A.weight": torch.ones(1, 2),
+                       "proj.k.lora_B.weight": torch.ones(2, 1)}, str(path))
+            install_frozen_loras(model, [{"path": path}], directory)
+        x = torch.ones(1, 2, requires_grad=True)
+        y = model.proj["qkv"](x)
+        torch.testing.assert_close(y, torch.tensor([[0., 0., 2., 2., 0., 0.]]))
+        y.sum().backward()
+        torch.testing.assert_close(x.grad, torch.full_like(x, 2.))
+        self.assertEqual(list(model.state_dict()), ["proj.qkv.packed"])
+
     def test_training_dispatch(self):
         model = MossImageTransformer(MossImageParams(
             dim=32, ffn_dim=64, num_heads=2, num_layers=1, text_dim=16, freq_dim=16, latent_channels=4
