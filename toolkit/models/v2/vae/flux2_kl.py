@@ -359,10 +359,22 @@ class Decoder(nn.Module):
 class AutoEncoder(nn.Module, OstrisModelMixin):
     @classmethod
     def aitk_config_from_state_dict(cls, state_dict):
+        in_channels = (
+            int(state_dict["encoder.conv_in.weight"].shape[1])
+            if "encoder.conv_in.weight" in state_dict
+            else 3
+        )
+        out_ch = (
+            int(state_dict["decoder.conv_out.weight"].shape[0])
+            if "decoder.conv_out.weight" in state_dict
+            else 3
+        )
         # small decoder builds report 96ch at the first decoder block
         if state_dict["decoder.up.0.block.0.conv1.bias"].shape[0] == 96:
-            return AutoEncoderSmallDecoderParams()
-        return AutoEncoderParams()
+            return AutoEncoderSmallDecoderParams(
+                in_channels=in_channels, out_ch=out_ch
+            )
+        return AutoEncoderParams(in_channels=in_channels, out_ch=out_ch)
 
     def __init__(self, params: AutoEncoderParams):
         super().__init__()

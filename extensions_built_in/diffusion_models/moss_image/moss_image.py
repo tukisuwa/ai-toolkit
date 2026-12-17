@@ -18,8 +18,11 @@ stock Qwen3.5-9B from a comfy file.
 Flow convention matches ai-toolkit (sigma 1 = noise, target = noise - clean).
 """
 
+import json
 import math
 import os
+import random
+from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional
 
 import torch
@@ -193,6 +196,18 @@ class MossImageModel(BaseModel):
         # their K/V are computed once per sample at inference.
         self.is_edit = bool(kw.get("edit", False))
         self.kv_cache = bool(kw.get("kv_cache", False))
+        # canvas_pair: {a_text, layout, right_r}. Each dataset image is A|B side by side;
+        # its caption is canvas B's text, canvas A's fixed text is prepended (RoPE Lab MossCanvasPrompts)
+        self.canvas_pair = kw.get('canvas_pair')
+        if self.canvas_pair and (self.is_edit or self.kv_cache):
+            raise ValueError('canvas_pair is a separate T2I conditioning mode')
+        # canvas_set: {manifest, layout}. manifest maps image stem -> {texts: [...], r: [...]} for the
+        # 2-5 canvases laid side by side in that image; the dataset caption is not used
+        self.canvas_set = kw.get('canvas_set')
+        if self.canvas_set and (self.canvas_pair or self.is_edit or self.kv_cache):
+            raise ValueError('canvas_set is a separate T2I conditioning mode')
+        if self.canvas_set and self.canvas_set.get("individual_encode"):
+            self.latent_space_version += "_individual_panels"
         self.encode_control_in_text_embeddings = self.is_edit
         self.has_multiple_control_images = self.is_edit
         self.use_raw_control_images = self.is_edit
@@ -323,6 +338,8 @@ class MossImageModel(BaseModel):
             state_dict = convert_diffusers_state_dict(state_dict)
         # config sniffed from the checkpoint (small decoder)
         vae = AutoEncoder.load_from_state_dict(state_dict, self.vae_torch_dtype)
+        if self.load_rgba and (vae.params.in_channels, vae.params.out_ch) != (4, 4):
+            raise ValueError("rgba requires a VAE with four input and output channels")
         return vae.eval().requires_grad_(False)
 
     def load_model(self):
@@ -331,6 +348,12 @@ class MossImageModel(BaseModel):
         transformer = self._load_transformer()
         # quantize + offload + placement, all driven by model_config
         transformer.aitk_post_load(**self.component_load_kwargs("transformer"))
+        frozen = self.model_config.model_kwargs.get('frozen_loras', [])
+        if frozen:
+            from .src.frozen_lora import install_frozen_loras
+            self.frozen_lora_record = install_frozen_loras(
+                transformer, frozen, self.model_config.model_kwargs['frozen_lora_record_dir'])
+            self.print_and_status_update(f'Frozen LoRA provenance: {self.frozen_lora_record}')
         flush()
 
         text_encoder = self._load_text_encoder()
@@ -348,6 +371,18 @@ class MossImageModel(BaseModel):
         self.tokenizer = tokenizer
         self.model = transformer
         self.pipeline = MossImagePipeline(self)
+        self.canvas_a_embeds = None
+        if self.canvas_pair:
+            with torch.no_grad():
+                self.canvas_a_embeds = self.get_prompt_embeds(self.canvas_pair['a_text']).text_embeds[0].detach().cpu()
+            self.print_and_status_update(
+                f"Canvas A text {self.canvas_pair['a_text']!r}: {self.canvas_a_embeds.shape[0]} tokens")
+        self.canvas_set_entries = self.canvas_set_embeds = None
+        if self.canvas_set:
+            self.canvas_set_entries = json.loads(Path(self.canvas_set['manifest']).read_text(encoding='utf-8'))
+            texts = sorted({t for e in self.canvas_set_entries.values() for t in e['texts']})
+            with torch.no_grad():
+                self.canvas_set_embeds = {t: self.get_prompt_embeds(t).text_embeds[0].detach().cpu() for t in texts}
         self.print_and_status_update("Model Loaded")
 
     # ------------------------------------------------------------------
@@ -368,6 +403,8 @@ class MossImageModel(BaseModel):
         if self.model.device == torch.device("cpu"):
             self.model.to(self.device_torch)
 
+        if self.canvas_pair or self.canvas_set:
+            raise ValueError("Disable single-image previews and use scripts/moss_canvas.py")
         sc = self.get_bucket_divisibility()
         gen_config.width = int(gen_config.width // sc * sc)
         gen_config.height = int(gen_config.height // sc * sc)
@@ -511,11 +548,75 @@ class MossImageModel(BaseModel):
             if t.shape[0] != batch_size:
                 t = t.expand(batch_size)
             ref_latents = None
+            canvas_pair = None
+            if self.canvas_pair:
+                if batch_size != 1:
+                    raise ValueError('canvas_pair training requires batch=1')
+                a = self.canvas_a_embeds.to(device, dtype)
+                b_len = int(mask.sum())
+                embeds = torch.cat((a[None], embeds[:, :b_len]), 1)
+                mask = torch.ones(embeds.shape[:2], dtype=torch.bool, device=device)
+                canvas_pair = dict(lengths=(a.shape[0], b_len), layout=self.canvas_pair.get('layout', 'aligned'),
+                                   right_r=float(self.canvas_pair.get('right_r', 1.0)))
+            canvas_set = canvas_fixed = None
+            if self.canvas_set:
+                if batch is None or batch_size != 1 or len(batch.file_items) != 1:
+                    raise ValueError('canvas_set training requires batch=1 with dataset items')
+                entry = self.canvas_set_entries[Path(batch.file_items[0].path).stem]
+                parts = [self.canvas_set_embeds[t].to(device, dtype) for t in entry['texts']]
+                pw = latent_model_input.shape[-2]
+                if latent_model_input.shape[-1] != pw * len(parts):
+                    raise ValueError(f'latent width {latent_model_input.shape[-1]} does not hold {len(parts)} square canvases')
+                embeds = torch.cat(parts)[None]
+                mask = torch.ones(embeds.shape[:2], dtype=torch.bool, device=device)
+                canvas_set = dict(
+                    lengths=[p.shape[0] for p in parts],
+                    r=entry['r'],
+                    layout=self.canvas_set.get('layout', 'aligned'),
+                    text_to_image=bool(self.canvas_set.get('text_to_image', False)),
+                )
+                fixed_name = self.canvas_set.get('fixed')
+                if fixed_name:
+                    # that canvas enters clean at t=0 as a reference; only the other canvases are denoised
+                    fixed = entry['canvases'].index(fixed_name)
+                    clean = batch.latents.to(device, dtype)
+                    ref_latents = [[clean[0, :, :, fixed * pw:(fixed + 1) * pw]]]
+                    noisy = latent_model_input.to(device, dtype)
+                    live_input = torch.cat([noisy[..., i * pw:(i + 1) * pw] for i in range(len(parts)) if i != fixed], -1)
+                    sigma = (t.reshape(-1, 1, 1, 1) / 1000).clamp_min(1e-3).to(dtype)
+                    fixed_pred = (noisy[..., fixed * pw:(fixed + 1) * pw] - clean[..., fixed * pw:(fixed + 1) * pw]) / sigma
+                    shift = float(self.canvas_set.get('fixed_shift_w', 0))
+                    shift_range = self.canvas_set.get('fixed_shift_w_range')
+                    if shift_range:   # [lo, hi] tokens, a new integer shift drawn each step
+                        shift = float(random.randint(int(shift_range[0]), int(shift_range[1])))
+                    canvas_fixed = dict(canvas_set, fixed=fixed, fixed_shift_w=shift)
+                    size_range = self.canvas_set.get("fixed_size_range")
+                    if size_range:
+                        # Resize pixels before VAE encoding. Resampling packed latents corrupts the reference.
+                        size = random.randint(*size_range)
+                        gap = random.randint(*self.canvas_set.get("fixed_gap_range", [0, 0]))
+                        with Image.open(batch.file_items[0].path) as image:
+                            side = image.height
+                            if image.width != side * len(parts) or size < 1:
+                                raise ValueError("Expected a strip of square canvases and positive fixed_size")
+                            panel = image.crop((fixed * side, 0, (fixed + 1) * side, side))
+                            panel = panel.convert("RGBA" if self.load_rgba else "RGB")
+                            panel = panel.resize((size * 16, size * 16), Image.Resampling.LANCZOS)
+                            pixels = to_tensor(panel) * 2 - 1
+                        ref_latents = [[self.encode_images([pixels], device=device, dtype=dtype)[0]]]
+                        canvas_fixed.update(fixed_size=size, fixed_shift_w=(pw + size) / 2 + gap)
+                    canvas_set = None
             if self.is_edit and batch is not None:
                 _, _, lh, lw = latent_model_input.shape
                 ref_latents = self._batch_ref_latents(
                     batch, batch_size, target_pixels=lh * lw * 16 * 16
                 )
+
+        if canvas_fixed is not None:
+            # Restore the detached flow for the clean panel in the trainer's packed output.
+            pred = self.transformer(live_input, t, embeds, mask, ref_latents=ref_latents, canvas_fixed=canvas_fixed)
+            cut = fixed * pw
+            return torch.cat((pred[..., :cut], fixed_pred.to(pred.dtype), pred[..., cut:]), -1)
 
         return self.transformer(
             latent_model_input.to(device, dtype),
@@ -524,6 +625,8 @@ class MossImageModel(BaseModel):
             mask,
             ref_latents=ref_latents,
             isolate_refs=self.kv_cache,
+            canvas_pair=canvas_pair,
+            canvas_set=canvas_set,
         )
 
     def _chat(self, content: str) -> str:
@@ -618,6 +721,10 @@ class MossImageModel(BaseModel):
     # ------------------------------------------------------------------
     # VAE encode / decode
     # ------------------------------------------------------------------
+    @property
+    def load_rgba(self) -> bool:
+        return bool(self.model_config.model_kwargs.get("rgba", False))
+
     @torch.no_grad()
     def encode_images(self, image_list, device=None, dtype=None):
         """Images (C, H, W) in [-1, 1] -> normalized latents (B, 128, H/16, W/16)."""
@@ -628,6 +735,15 @@ class MossImageModel(BaseModel):
         if self.vae.device == torch.device("cpu"):
             self.vae.to(device)
         batch = torch.stack([img.to(device, dtype=self.vae.dtype) for img in image_list])
+        if self.vae.params.in_channels == 4 and batch.shape[1] == 3:
+            batch = torch.cat([batch, torch.ones_like(batch[:, :1])], dim=1)
+        if self.canvas_set and self.canvas_set.get("individual_encode"):
+            _, _, h, w = batch.shape
+            if w > h and w % h == 0:
+                panels = batch.split(h, dim=-1)
+                encoded = [self.vae.encode(p) for p in panels]
+                out = torch.cat(encoded, dim=-1)
+                return out.to(device, dtype=dtype)
         return self.vae.encode(batch).to(device, dtype=dtype)
 
     def decode_latents(self, latents: torch.Tensor, device=None, dtype=None):

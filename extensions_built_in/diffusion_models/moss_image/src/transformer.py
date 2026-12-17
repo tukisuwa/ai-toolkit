@@ -371,6 +371,9 @@ class MossImageTransformer(nn.Module, OstrisModelMixin):
         ref_latents: Optional[List[List[torch.Tensor]]] = None,  # per-sample (C, h, w)
         isolate_refs: bool = False,
         ref_kv_cache: Optional[dict] = None,
+        canvas_pair: Optional[dict] = None,  # {lengths: (A, B), layout, right_r}: two joint canvases
+        canvas_set: Optional[dict] = None,  # {lengths: [..], r: [..], layout}: 2-5 joint canvases
+        canvas_fixed: Optional[dict] = None,  # canvas_set spec + fixed: that canvas is ref_latents[0][0] at t=0
     ):
         """``ref_latents``: clean reference latents appended after the text at
         t=0 (edit LoRAs; the base model never saw them). ``isolate_refs``:
@@ -454,6 +457,38 @@ class MossImageTransformer(nn.Module, OstrisModelMixin):
                 joint_mask = key_valid[:, None, None, :]
         elif padded:
             joint_mask = live_valid[:, None, None, :]
+
+        if canvas_pair is not None:
+            from .canvas_pair import canvas_pair_layout
+            if batch != 1 or padded or num_ref or reuse_refs:
+                raise ValueError('canvas_pair requires batch=1 T2I without references')
+            coords, joint_mask, text_mask = canvas_pair_layout(height, width, text_len, canvas_pair, device)
+            rope = self._rope_from_coords(coords[None]).to(dtype)
+            isolate_split = None
+
+        if canvas_set is not None:
+            from .canvas_set import canvas_set_layout
+            if canvas_pair is not None or batch != 1 or padded or num_ref or reuse_refs:
+                raise ValueError('canvas_set requires batch=1 T2I without references or canvas_pair')
+            coords, joint_mask, text_mask = canvas_set_layout(height, width, text_len, canvas_set, device)
+            rope = self._rope_from_coords(coords[None]).to(dtype)
+            isolate_split = None
+
+        if canvas_fixed is not None:
+            from .canvas_set import canvas_fixed_layout
+            if canvas_pair is not None or canvas_set is not None or batch != 1 or padded:
+                raise ValueError('canvas_fixed requires batch=1 without other canvas modes')
+            size = canvas_fixed.get('fixed_size')
+            count = len(canvas_fixed['lengths'])
+            if not 2 <= count <= 5 or width % (count - 1):
+                raise ValueError("Expected 1-4 equal live panels and one fixed reference")
+            expected = (height, width // (count - 1)) if size is None else (int(size), int(size))
+            if (isolate_refs or reuse_refs or not ref_latents or len(ref_latents[0]) != 1
+                    or tuple(ref_latents[0][0].shape[-2:]) != expected):
+                raise ValueError('canvas_fixed needs exactly one uncached reference canvas the size of one live canvas (or fixed_size squared)')
+            coords, joint_mask, text_mask = canvas_fixed_layout(height, width, text_len, canvas_fixed, device)
+            rope = self._rope_from_coords(coords[None]).to(dtype)
+            isolate_split = None
 
         video = hidden_states.flatten(2).transpose(1, 2).to(dtype)
         video = self.video_embedder(video.contiguous())

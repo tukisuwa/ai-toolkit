@@ -1,0 +1,85 @@
+job: extension
+config:
+  name: moss-layers
+  process:
+  - type: sd_trainer
+    training_folder: ./output
+    device: cuda:0
+    network:
+      type: lora
+      linear: 32
+      linear_alpha: 32
+      pretrained_lora_path: ./models/removal2_1500.safetensors
+    save:
+      dtype: bf16
+      save_every: 500
+      max_step_saves_to_keep: 8
+      push_to_hub: false
+    datasets:
+    - folder_path: ./data/layers
+      caption_ext: txt
+      caption_dropout_rate: 0
+      shuffle_tokens: false
+      cache_latents_to_disk: true
+      cache_text_embeddings: true
+      resolution:
+      - 1024
+      flip_x: false
+      flip_y: false
+    train:
+      batch_size: 1
+      steps: 4000
+      gradient_accumulation_steps: 1
+      train_unet: true
+      train_text_encoder: false
+      gradient_checkpointing: true
+      noise_scheduler: flowmatch
+      optimizer: adamw8bit
+      lr: 0.0003
+      skip_first_sample: true
+      dtype: bf16
+      disable_sampling: true
+      lr_scheduler: constant
+    model:
+      name_or_path: ./models/moss_image_sft_int8_convrot.safetensors
+      arch: moss_image
+      te_name_or_path: ./models/qwen3.5_9b_int8_convrot.safetensors
+      vae_path: ./models/flux2_klein_alpha_rgba_vae.safetensors
+      quantize: true
+      qtype: convrot8
+      quantize_te: true
+      qtype_te: convrot8
+      low_vram: true
+      layer_offloading: true
+      layer_offloading_transformer_percent: 0.0
+      layer_offloading_text_encoder_percent: 1.0
+      compile: false
+      model_kwargs:
+        rgba: true
+        frozen_loras:
+        - path: ./models/moss_imgedit_lora.safetensors
+          strength: 1.0
+        frozen_lora_record_dir: ./output/moss-layers/records
+        edit: false
+        kv_cache: false
+        canvas_set:
+          manifest: ./config/examples/moss_canvas/layers.json
+          layout: aligned
+          fixed: composite
+          individual_encode: true
+    sample:
+      sampler: flowmatch
+      sample_every: 10000
+      width: 512
+      height: 512
+      prompts:
+      - preview disabled
+      neg: ''
+      seed: 42
+      walk_seed: false
+      guidance_scale: 3.0
+      sample_steps: 12
+meta:
+  name: '[name]'
+  version: '1.0'
+  training_seed: 42

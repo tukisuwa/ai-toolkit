@@ -1,0 +1,22 @@
+{
+  "00001": {
+    "canvases": [
+      "composite",
+      "background",
+      "foreground",
+      "effect"
+    ],
+    "texts": [
+      "An anime character illustration with background and visual effects.",
+      "An empty background scene without characters or visual effects.",
+      "An anime character illustration, isolated on a transparent background.",
+      "Visual effects and glowing particles, isolated on a transparent background."
+    ],
+    "r": [
+      0,
+      1,
+      2,
+      3
+    ]
+  }
+}

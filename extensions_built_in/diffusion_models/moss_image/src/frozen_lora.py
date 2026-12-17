@@ -1,0 +1,86 @@
+"""Add fixed ordinary LoRA residuals without modifying quantized base weights.
+
+Nonpersistent buffers follow module placement, never enter optimizer/state_dict.
+Hooks keep input autograd enabled: only adapter weights are frozen.
+"""
+import hashlib
+import json
+import math
+from pathlib import Path
+import torch
+import torch.nn.functional as F
+from safetensors.torch import load_file
+
+
+def install_frozen_loras(model, entries, record_dir):
+    if getattr(model, '_frozen_lora_installed', False):
+        raise ValueError('Frozen LoRAs are already installed')
+    plans, records = [], []
+    modules = dict(model.named_modules())
+    for entry in entries:
+        path = Path(entry['path']).resolve()
+        strength = float(entry.get('strength', 1.0))
+        if not math.isfinite(strength):
+            raise ValueError('LoRA strength must be finite')
+        sd = load_file(str(path), device='cpu')
+        used, count = set(), 0
+        for key, down in sd.items():
+            suffix = next((s for s in ('.lora_A.weight', '.lora_down.weight') if key.endswith(s)), None)
+            if suffix is None:
+                continue
+            base = key[:-len(suffix)]
+            up_key = base+('.lora_B.weight' if suffix=='.lora_A.weight' else '.lora_up.weight')
+            if up_key not in sd:
+                raise ValueError(f'Missing {up_key}')
+            up = sd[up_key]
+            name = base.removeprefix('diffusion_model.').removeprefix('model.diffusion_model.')
+            offset = 0
+            if name.endswith(('proj.q', 'proj.k', 'proj.v')):
+                part = name[-1]
+                name = name[:-1]+'qkv'
+                module = modules.get(name)
+                if module is not None:
+                    offset = ('q', 'k', 'v').index(part)*(module.weight.shape[0]//3)
+            module = modules.get(name)
+            if module is None or not hasattr(module, 'weight'):
+                raise ValueError(f'Unknown LoRA target: {base}')
+            shape = module.weight.shape
+            expected_out = shape[0]//3 if base.endswith(('.proj.q', '.proj.k', '.proj.v')) else shape[0]
+            if down.ndim!=2 or up.ndim!=2 or down.shape[0]<1 or up.shape!=(expected_out, down.shape[0]) or down.shape[1]!=shape[1]:
+                raise ValueError(f'Invalid LoRA dimensions: {key}')
+            alpha_key = base+'.alpha'
+            alpha = float(sd[alpha_key].item()) if alpha_key in sd else down.shape[0]
+            if not math.isfinite(alpha) or not torch.isfinite(down).all() or not torch.isfinite(up).all():
+                raise ValueError(f'Nonfinite LoRA: {key}')
+            used.update((key, up_key))
+            if alpha_key in sd:
+                used.add(alpha_key)
+            plans.append((module, down, up, offset, strength*alpha/down.shape[0]))
+            count += 1
+        if not count or set(sd)-used:
+            raise ValueError(f'Unsupported/unconsumed LoRA tensors in {path}: {sorted(set(sd)-used)[:8]}')
+        records.append({'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+                        'strength': strength, 'projections': count})
+    # Validate every file before changing any layer.
+    for index, (module, down, up, offset, scale) in enumerate(plans):
+        dn, un = f'_fixed_lora_{index}_down', f'_fixed_lora_{index}_up'
+        dtype = model.dtype
+        module.register_buffer(dn, down.detach().to(device=module.weight.device, dtype=dtype), persistent=False)
+        module.register_buffer(un, up.detach().to(device=module.weight.device, dtype=dtype), persistent=False)
+        def hook(layer, args, output, dn=dn, un=un, offset=offset, scale=scale):
+            if scale == 0:
+                return output
+            x = args[0]
+            d = getattr(layer, dn).to(device=x.device, dtype=x.dtype)
+            u = getattr(layer, un).to(device=x.device, dtype=x.dtype)
+            delta = F.linear(F.linear(x, d), u)*scale
+            delta = F.pad(delta, (offset, output.shape[-1]-offset-delta.shape[-1]))
+            return output+delta.to(output.dtype)
+        module.register_forward_hook(hook)
+    model._frozen_lora_installed = True
+    encoded = json.dumps({'format': 'fixed-residual-lora-v1', 'adapters': records}, indent=2)
+    destination = Path(record_dir)
+    destination.mkdir(parents=True, exist_ok=True)
+    record = destination/(hashlib.sha256(encoded.encode()).hexdigest()+'.json')
+    record.write_text(encoded, encoding='utf-8')
+    return str(record)

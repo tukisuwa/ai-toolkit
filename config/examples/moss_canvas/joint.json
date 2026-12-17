@@ -1,0 +1,16 @@
+{
+  "00001": {
+    "canvases": [
+      "background",
+      "foreground"
+    ],
+    "texts": [
+      "An empty room with a window.",
+      "A painter isolated on a transparent background."
+    ],
+    "r": [
+      0,
+      1
+    ]
+  }
+}
