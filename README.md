@@ -1,4 +1,32 @@
-# Ostris AI Toolkit
+# AI Toolkit for MOSS-Image
+
+**複数の画像を一緒に生成したり、1 枚のイラストを編集できるレイヤーに分けたりするための、[Ostris AI Toolkit](https://github.com/ostris/ai-toolkit) の非公式フォークです。** MOSS-Image に、画像同士の関係を LoRA で学習する機能と、各画像を個別の PNG に書き出す推論コマンドを追加しました。
+
+This unofficial AI Toolkit fork adds **joint image generation and RGBA layer separation** to MOSS-Image. Train a LoRA on related images, then generate them together or use one image as a fixed reference. Each output is saved as a separate PNG.
+
+[![入力イラストから半透明の風と氷のエフェクト、人物と蝶、青空と花畑の背景を同時に生成し、3 層を重ねて再合成する例](config/examples/moss_canvas/three-layer-demo.png)](config/examples/moss_canvas/three-layer-demo.png)
+
+左端が入力、中央の 3 枚が同時に生成したレイヤー、右端が再合成結果です。人物や背景をそのままに、手前を横切る風や氷のエフェクトだけを編集できます。
+
+From left to right: input, transparent effects, transparent foreground, background and the three layers composited together. The checkerboard shows transparency.
+
+### このフォークでできること
+
+| やりたいこと | 入力 | 出力例 | 設定 |
+| --- | --- | --- | --- |
+| 同じ構図で画風を変える | 画面ごとの文章 | 通常のイラストと水彩版 | [pair.yaml](config/examples/moss_canvas/pair.yaml) |
+| 背景と人物を別々に描く | 背景と人物それぞれの文章 | 背景と透過人物の 2 枚 | [joint.yaml](config/examples/moss_canvas/joint.yaml) |
+| 完成画像をレイヤーに分ける | 合成画像 1 枚と各層の説明 | 背景・人物・エフェクトの 3 枚 | [layers.yaml](config/examples/moss_canvas/layers.yaml) |
+
+**[日本語ガイドと実行例](config/examples/moss_canvas/README.md) · [English quick start](config/examples/moss_canvas/README.en.md) · [推論コード](scripts/moss_canvas.py)**
+
+このフォークが提供するのは学習・推論コードと設定例です。学習済み LoRA、ベースモデル、学習データは同梱していません。追加機能は YAML とコマンドラインから使います。
+
+**Weights are separate.** Inference requires model files and a task-specific LoRA. Use this fork for the canvas features. The original installation commands below clone upstream.
+
+---
+
+## Upstream README · Ostris AI Toolkit
 
 AI Toolkit is an easy to use all in one training suite for diffusion models. I try to support all the latest models on consumer grade hardware. Image and video models. It can be run as a GUI or CLI. It is designed to be easy to use but still have every feature imaginable. Free and open source.
 

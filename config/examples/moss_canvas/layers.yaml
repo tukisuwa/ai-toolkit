@@ -9,7 +9,6 @@ config:
       type: lora
       linear: 32
       linear_alpha: 32
-      pretrained_lora_path: ./models/removal2_1500.safetensors
     save:
       dtype: bf16
       save_every: 500
@@ -56,10 +55,6 @@ config:
       compile: false
       model_kwargs:
         rgba: true
-        frozen_loras:
-        - path: ./models/moss_imgedit_lora.safetensors
-          strength: 1.0
-        frozen_lora_record_dir: ./output/moss-layers/records
         edit: false
         kv_cache: false
         canvas_set:
