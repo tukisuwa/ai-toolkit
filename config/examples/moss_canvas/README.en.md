@@ -28,14 +28,28 @@ python -m unittest testing.test_moss_canvas
 
 ## Train a LoRA
 
-1. Pack corresponding square panels side by side in a PNG. For three-layer separation, four 512 px panels make one 2048 by 512 RGBA strip. Keep the composite and background opaque. Preserve the alpha channels of the foreground and effect.
-2. Put `00001.png` and `00001.txt` in the configured dataset folder. For `canvas_pair`, the caption describes the right panel. For `canvas_set`, add one JSON entry per filename stem. Keep panel names, prompts and position coordinates (`r`) in matching order. The JSON supplies the prompts.
-3. Choose a new run name and set the paths in your YAML. Each recipe starts a new LoRA from your paired training data. Keep batch size at one and training previews disabled.
+1. Pack corresponding square panels side by side in a PNG. For three-layer separation, four 512 px panels make one 2048 by 512 RGBA strip. Because `resolution` in YAML is area-based, 2048 by 512 matches `resolution: [1024]` (the same pixel area as 1024 by 1024). Keep the composite and background opaque. Preserve the alpha channels of the foreground and effect.
+2. Put `00001.png` and `00001.txt` in the configured dataset folder. For `canvas_pair`, the caption describes the right panel. For `canvas_set`, add one JSON entry per filename stem and keep panel names, prompts and position coordinates (`r`) in matching order. The JSON supplies the prompts, so `00001.txt` only needs to exist for the dataset loader (it can be empty or placeholder text).
+3. Choose a new run name and set the paths in your YAML. Each recipe starts a new LoRA from your paired training data. Keep batch size at 1 and training previews disabled.
 4. Run your chosen recipe. For a smoke test, set `steps` and `save_every` to 1 first.
 
 ```sh
 python run.py config/examples/moss_canvas/layers.yaml
 ```
+
+### Optional settings
+
+| Setting | Effect |
+| --- | --- |
+| `layout` | `aligned` centers each canvas at the same origin; `continuous` places them side by side. |
+| `text_to_image` | Lets each canvas's text tokens attend to its own image tokens. |
+| `individual_encode` | Encodes each panel separately with the VAE to prevent color bleeding across panel edges. |
+| `rgba` | Loads four-channel RGBA images. Requires a four-channel VAE. |
+| `fixed` | Holds the named canvas fixed as a clean input and generates only the remaining panels. |
+
+For two-layer separation (background and foreground only), remove the effect panel from both the training strips and the JSON manifest, and sample with a LoRA trained on that layout.
+
+To shrink and shift the fixed panel to the right (for example in style transfer), add `fixed_size_range: [16, 32]` and `fixed_gap_range: [0, 16]` under `canvas_set` (measured in 16 px tokens). The loader crops the fixed panel from the source PNG, resizes the pixels and re-encodes it. At inference, pass `--fixed-size 24 --fixed-gap 8`.
 
 ## Sample with a trained LoRA
 
