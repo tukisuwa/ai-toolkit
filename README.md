@@ -1,28 +1,39 @@
 # AI Toolkit for MOSS-Image
 
-**複数の画像を一緒に生成したり、1 枚のイラストを編集できるレイヤーに分けたりするための、[Ostris AI Toolkit](https://github.com/ostris/ai-toolkit) の非公式フォークです。** MOSS-Image に、画像同士の関係を LoRA で学習する機能と、各画像を個別の PNG に書き出す推論コマンドを追加しました。
+**MOSS-Image でイラストをレイヤーに分けたり、関連する画像を同時に生成したりできます。** 人物と背景など、複数の画像を参考に 1 枚を描くこともできます。[Ostris AI Toolkit](https://github.com/ostris/ai-toolkit) に、これらの用途向けの LoRA 学習と画像生成のコマンドを追加した非公式フォークです。
 
-This unofficial AI Toolkit fork adds **joint image generation and RGBA layer separation** to MOSS-Image. Train a LoRA on related images, then generate them together or use one image as a fixed reference. Each output is saved as a separate PNG.
+This unofficial AI Toolkit fork lets you train MOSS-Image to separate an illustration into RGBA layers, generate related images together, or create one image from several references.
 
 [![入力イラストから半透明の風と氷のエフェクト、人物と蝶、青空と花畑の背景を同時に生成し、3 層を重ねて再合成する例](config/examples/moss_canvas/three-layer-demo.png)](config/examples/moss_canvas/three-layer-demo.png)
 
 左端が入力、中央の 3 枚が同時に生成したレイヤー、右端が再合成結果です。人物や背景をそのままに、手前を横切る風や氷のエフェクトだけを編集できます。
 
-From left to right: input, transparent effects, transparent foreground, background and the three layers composited together. The checkerboard shows transparency.
+The three middle panels show the generated effects, foreground and background. The checkerboard indicates transparency. The image on the right shows the layers stacked together.
 
-### このフォークでできること
+## 目的に合う設定を選ぶ
+
+下の表は画像を生成するときの入出力です。学習データの作り方は各ガイドで説明しています。
 
 | やりたいこと | 入力 | 出力例 | 設定 |
 | --- | --- | --- | --- |
-| 同じ構図で画風を変える | 画面ごとの文章 | 通常のイラストと水彩版 | [pair.yaml](config/examples/moss_canvas/pair.yaml) |
+| 同じ構図で画風を変える | 画像ごとの指示文 | 通常のイラストと水彩版 | [pair.yaml](config/examples/moss_canvas/pair.yaml) |
 | 背景と人物を別々に描く | 背景と人物それぞれの文章 | 背景と透過人物の 2 枚 | [joint.yaml](config/examples/moss_canvas/joint.yaml) |
 | 完成画像をレイヤーに分ける | 合成画像 1 枚と各層の説明 | 背景・人物・エフェクトの 3 枚 | [layers.yaml](config/examples/moss_canvas/layers.yaml) |
+| 参照する位置や範囲を指定する | 人物画像と背景画像。必要に応じてマスクを追加 | 人物を背景に組み込んだ 1 枚 | [spatial.yaml](config/examples/moss_reference/spatial.yaml) |
+| 複数の参照を個別に扱う | 順序を決めた参照画像と編集指示 | 各参照を使って編集した 1 枚 | [independent.yaml](config/examples/moss_reference/independent.yaml) |
 
-**[日本語ガイドと実行例](config/examples/moss_canvas/README.md) · [English quick start](config/examples/moss_canvas/README.en.md) · [推論コード](scripts/moss_canvas.py)**
+## はじめに · Getting started
 
-このフォークが提供するのは学習・推論コードと設定例です。学習済み LoRA、ベースモデル、学習データは同梱していません。追加機能は YAML とコマンドラインから使います。
+**LoRA** は、モデルに特定の描き方や画像同士の関係を覚えさせるための追加の重みです。自分で学習する場合は、目的に合う画像の組を用意します。対応する LoRA をすでに持っている場合は、各ガイドの推論手順から始められます。
 
-**Weights are separate.** Inference requires model files and a task-specific LoRA. Use this fork for the canvas features. The original installation commands below clone upstream.
+| 使い方 | 日本語 | English | 推論コマンドの実装 |
+| --- | --- | --- | --- |
+| 複数画像の同時生成・レイヤー分離 | [学習と推論](config/examples/moss_canvas/README.md) | [Joint generation and layers](config/examples/moss_canvas/README.en.md) | [moss_canvas.py](scripts/moss_canvas.py) |
+| 複数画像の参照・量子化前の LoRA マージ | [学習と推論](config/examples/moss_reference/README.md) | [References and LoRA merging](config/examples/moss_reference/README.en.md) | [moss_reference.py](scripts/moss_reference.py) |
+
+このリポジトリにはコードと設定例が含まれます。モデル、学習済み LoRA、学習用の画像は別途用意してください。追加機能はコマンドラインから使います。このフォークを取得したら、[手動インストール](#manual-installation)の仮想環境を作る手順から進めてください。下の公式版の取得コマンドを実行すると、別のリポジトリがダウンロードされます。
+
+The guides cover training and sampling from the command line. Bring your own model files and either a dataset for training or a compatible LoRA for sampling. After downloading this fork, start at virtual environment setup in [Manual installation](#manual-installation). The clone commands below download upstream.
 
 ---
 

@@ -85,7 +85,16 @@ def _attention(
         k = torch.cat((k, kv_cache[0].to(k.dtype)), 2)
         v = torch.cat((v, kv_cache[1].to(v.dtype)), 2)
     q, k = q.to(v.dtype), k.to(v.dtype)
-    if isolate_split is not None:
+    if isinstance(isolate_split, tuple):
+        # Live queries read all keys. Each reference sees only its own tokens.
+        split, sizes = isolate_split
+        outputs = [F.scaled_dot_product_attention(q[:, :, :split], k, v)]
+        for size in sizes:
+            span = slice(split, split + size)
+            outputs.append(F.scaled_dot_product_attention(q[:, :, span], k[:, :, span], v[:, :, span]))
+            split += size
+        out = torch.cat(outputs, 2)
+    elif isolate_split is not None:
         # reference isolation without a mask (a boolean mask forces SDPA off
         # flash attention; its backward is ~4x slower): live queries attend
         # every key, reference queries only reference keys
@@ -247,6 +256,7 @@ class MossImageTransformer(nn.Module, OstrisModelMixin):
         if params.dim % params.num_heads or (params.dim // params.num_heads) % 8:
             raise ValueError("dim must divide into heads with head_dim divisible by 8")
         self.params = params
+        self.independent_refs = False
         dim, ffn_dim, heads = params.dim, params.ffn_dim, params.num_heads
         self.video_embedder = nn.Linear(params.latent_channels, dim)
         self.text_embedder = _TextProjection(params.text_dim, dim, ffn_dim, heads)
@@ -374,6 +384,7 @@ class MossImageTransformer(nn.Module, OstrisModelMixin):
         canvas_pair: Optional[dict] = None,  # {lengths: (A, B), layout, right_r}: two joint canvases
         canvas_set: Optional[dict] = None,  # {lengths: [..], r: [..], layout}: 2-5 joint canvases
         canvas_fixed: Optional[dict] = None,  # canvas_set spec + fixed: that canvas is ref_latents[0][0] at t=0
+        spatial_refs: Optional[List[dict]] = None,
     ):
         """``ref_latents``: clean reference latents appended after the text at
         t=0 (edit LoRAs; the base model never saw them). ``isolate_refs``:
@@ -389,6 +400,13 @@ class MossImageTransformer(nn.Module, OstrisModelMixin):
             raise ValueError("ref_kv_cache needs isolate_refs: cached K/V are only step-invariant when references attend to themselves")
         reuse_refs = ref_kv_cache is not None and ref_kv_cache.get("kv") is not None
         batch, _, height, width = hidden_states.shape
+        if spatial_refs is not None:
+            if batch != 1 or not ref_latents or not ref_latents[0]:
+                raise ValueError("Spatial references need one sample with reference latents")
+            if isolate_refs or ref_kv_cache is not None or any(
+                mode is not None for mode in (canvas_pair, canvas_set, canvas_fixed)
+            ):
+                raise ValueError("Spatial references cannot use a KV cache or canvas layout")
         num_image = height * width
         device = hidden_states.device
         dtype = self.dtype
@@ -439,7 +457,12 @@ class MossImageTransformer(nn.Module, OstrisModelMixin):
             (torch.ones(batch, num_image, dtype=torch.bool, device=device), valid), 1
         )
         joint_mask = isolate_split = None
-        if num_ref and isolate_refs:
+        if self.independent_refs and num_ref:
+            if not isolate_refs or batch != 1:
+                raise ValueError("independent_refs requires isolated references and batch size 1")
+            sizes = [ref.shape[-2] * ref.shape[-1] for ref in ref_latents[0]]
+            isolate_split = (num_live, sizes)
+        elif num_ref and isolate_refs:
             key_valid = torch.cat((live_valid, ref_valid), 1)
             if bool(key_valid.all()):
                 # no padding anywhere: isolation as two unmasked flash calls
@@ -457,6 +480,11 @@ class MossImageTransformer(nn.Module, OstrisModelMixin):
                 joint_mask = key_valid[:, None, None, :]
         elif padded:
             joint_mask = live_valid[:, None, None, :]
+
+        if spatial_refs is not None:
+            from .spatial_reference import spatial_layout
+            coords, joint_mask = spatial_layout(height, width, text_len, ref_latents[0], spatial_refs, device)
+            rope = self._rope_from_coords(coords[None]).to(dtype)
 
         if canvas_pair is not None:
             from .canvas_pair import canvas_pair_layout

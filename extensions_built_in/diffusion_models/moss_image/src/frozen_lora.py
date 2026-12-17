@@ -1,4 +1,4 @@
-"""Add fixed ordinary LoRA residuals without modifying quantized base weights.
+"""Merge LoRAs before quantization or attach fixed residuals after loading.
 
 Nonpersistent buffers follow module placement, never enter optimizer/state_dict.
 Hooks keep input autograd enabled: only adapter weights are frozen.
@@ -12,9 +12,7 @@ import torch.nn.functional as F
 from safetensors.torch import load_file
 
 
-def install_frozen_loras(model, entries, record_dir):
-    if getattr(model, '_frozen_lora_installed', False):
-        raise ValueError('Frozen LoRAs are already installed')
+def _plan_loras(model, entries):
     plans, records = [], []
     modules = dict(model.named_modules())
     for entry in entries:
@@ -63,7 +61,34 @@ def install_frozen_loras(model, entries, record_dir):
             raise ValueError(f'Unsupported/unconsumed LoRA tensors in {path}: {sorted(set(sd)-used)[:8]}')
         records.append({'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
                         'strength': strength, 'projections': count})
-    # Validate every file before changing any layer.
+    return plans, records
+
+
+@torch.no_grad()
+def merge_loras_into_bf16(model, entries, record_dir=None):
+    """Accumulate in FP32 per layer, then cast once before optional quantization."""
+    plans, records = _plan_loras(model, entries)
+    grouped = {}
+    for module, down, up, offset, scale in plans:
+        if getattr(module, "is_ostris_quantized", False) or not module.weight.is_floating_point():
+            raise ValueError("merge_loras requires a floating-point base checkpoint before quantization")
+        grouped.setdefault(module, []).append((down, up, offset, scale))
+
+    for module, updates in grouped.items():
+        weight = module.weight
+        merged = weight.detach().to(device="cpu", dtype=torch.float32, copy=True)
+        for down, up, offset, scale in updates:
+            merged[offset:offset + up.shape[0]].addmm_(up.float(), down.float(), alpha=scale)
+        weight.copy_(merged)
+
+    record = _write_record(records, record_dir, "merged-bf16-lora-v1") if record_dir else None
+    return dict(adapters=len(records), modules_merged=len(grouped), projections=len(plans), record=record)
+
+
+def install_frozen_loras(model, entries, record_dir):
+    if getattr(model, '_frozen_lora_installed', False):
+        raise ValueError('Frozen LoRAs are already installed')
+    plans, records = _plan_loras(model, entries)
     for index, (module, down, up, offset, scale) in enumerate(plans):
         dn, un = f'_fixed_lora_{index}_down', f'_fixed_lora_{index}_up'
         dtype = model.dtype
@@ -83,7 +108,11 @@ def install_frozen_loras(model, entries, record_dir):
             return output+delta.to(output.dtype)
         module.register_forward_hook(hook)
     model._frozen_lora_installed = True
-    encoded = json.dumps({'format': 'fixed-residual-lora-v1', 'adapters': records}, indent=2)
+    return _write_record(records, record_dir, "fixed-residual-lora-v1")
+
+
+def _write_record(records, record_dir, kind):
+    encoded = json.dumps({"format": kind, "adapters": records}, indent=2)
     destination = Path(record_dir)
     destination.mkdir(parents=True, exist_ok=True)
     record = destination/(hashlib.sha256(encoded.encode()).hexdigest()+'.json')

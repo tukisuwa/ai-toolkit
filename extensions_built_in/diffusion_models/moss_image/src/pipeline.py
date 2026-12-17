@@ -99,6 +99,7 @@ class MossImagePipeline:
         ref_latents: Optional[List[List[torch.Tensor]]] = None,
         isolate_refs: bool = False,
         sigmas: Optional[List[float]] = None,
+        spatial_refs: Optional[List[dict]] = None,
         **kwargs,
     ):
         model = self.model
@@ -130,6 +131,9 @@ class MossImagePipeline:
             ref_kwargs = {"ref_latents": ref_latents, "isolate_refs": isolate_refs}
             if isolate_refs:
                 cond_cache, uncond_cache = {}, {}
+
+        if spatial_refs is not None:
+            ref_kwargs["spatial_refs"] = spatial_refs
 
         if sigmas is not None:
             sigmas = torch.tensor(sigmas_with_terminal(sigmas), dtype=torch.float32).to(device)

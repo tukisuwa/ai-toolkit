@@ -1,0 +1,12 @@
+{
+  "00001": [
+    {
+      "image": "../../../data/reference/subject/00001.png",
+      "reference_mask": "../../../data/reference/masks/00001.png",
+      "isolate_reference": true
+    },
+    {
+      "image": "../../../data/reference/background/00001.png"
+    }
+  ]
+}

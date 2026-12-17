@@ -39,12 +39,12 @@ python run.py config/examples/moss_canvas/layers.yaml
 
 ## Sample with a trained LoRA
 
-Replace the example checkpoint names with your own. Use a new output directory for each run. The first two examples use the SFT defaults. The last uses Turbo with eight steps.
+Choose one command. Replace the LoRA filename with your trained checkpoint and use a new output directory. For layer separation, replace `composite.png` with the illustration you want to split.
 
 ```sh
 python scripts/moss_canvas.py config/examples/moss_canvas/pair.yaml --lora pair.safetensors --prompt "A watercolor illustration." --out results/pair
 python scripts/moss_canvas.py config/examples/moss_canvas/joint.yaml --lora joint.safetensors --key 00001 --out results/joint
-python scripts/moss_canvas.py config/examples/moss_canvas/layers.yaml --lora layers.safetensors --key 00001 --input composite.png --out results/layers --model models/moss_image_sft_turbo_int8_convrot.safetensors --steps 8 --shift 3
+python scripts/moss_canvas.py config/examples/moss_canvas/layers.yaml --lora layers.safetensors --key 00001 --input composite.png --out results/layers
 ```
 
 The manifest key selects prompts and panel roles. The input filename can be different. The script resizes the input to a square and saves one PNG per generated canvas, retaining the original indices. With the layers recipe, panel 0 is the fixed input. Stack `panel_1.png`, `panel_2.png` and `panel_3.png` in that order to preview the result.

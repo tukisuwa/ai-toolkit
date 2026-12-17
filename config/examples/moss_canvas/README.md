@@ -2,6 +2,8 @@
 
 [フォークの概要](../../../README.md) · [3 層分離の作例を拡大](three-layer-demo.png) · [English](README.en.md)
 
+[3 層分離のデータ例](#3-層分離のデータ例) · [LoRA を学習する](#学習) · [手持ちの LoRA で生成する](#推論)
+
 ## どういう仕組みか
 
 たとえば、背景と人物を別ファイルで描きたいとします。背景には「窓のある部屋」、人物には「透明な背景に立つ画家」と指定します。このフォークでは、生成中の 2 枚が互いの画像情報を参照しながら、それぞれの指示に沿って描き進めます。こうして光の向きや人物の位置を合わせる方法を、対応する画像の組から学習できます。
@@ -22,9 +24,7 @@
 
 ## 設定の選び方
 
-AI Toolkit のルートから実行します。既存の MOSS 用 Python 環境を使用できます。
-各 YAML のモデル、データ、出力のパスは実行ディレクトリ基準です。
-モデルや学習画像は同梱していません。
+コマンドは `run.py` があるフォルダで実行します。YAML は学習や生成の設定ファイルです。モデルとデータの保存場所を自分の環境に合わせて書き換えてください。
 
 | 設定 | 横に並べる学習画像の順序 | 指示の与え方 |
 | --- | --- | --- |
@@ -48,8 +48,10 @@ AI Toolkit のルートから実行します。既存の MOSS 用 Python 環境�
 
 1. YAML 内のモデルパスを変更し、学習ごとに新しい `config.name` を指定します。どの設定例でも、用意した画像の組から新しい LoRA を学習できます。
 2. 同じ大きさの正方形を横に連結した PNG と同名の txt をデータフォルダに置きます。各面 512 px なら 2 面で 1024×512、4 面で 2048×512 です。合成画像と背景には不透明なアルファを付けます。左右反転や切り抜きで面順や境界が変わらないようにします。
-3. canvas_set は 2〜5 面に対応します。JSON のキーは拡張子を除いたファイル名です。例の 00001.png に合わせて、画像ごとに canvases、texts、r を同じ順番で指定します。txt の代わりに texts が各面の指示として使われます。読み込み時に全固有プロンプトをエンコードします。
-4. バッチサイズは 1、通常の学習中プレビューは無効にします。最初は steps と save_every を 1 にして、ログのバケット寸法と保存を確認できます。
+3. `canvas_set` は 2〜5 面に対応します。画像ごとに JSON に項目を作り、`canvases`（面の名前）、`texts`（指示文）、`r`（位置座標）を画像と同じ順番で並べます。各面の指示には JSON の `texts` が使われます。
+4. 設定例のバッチサイズは 1 です。学習中のプレビューは無効のままにしてください。保存までの動作を短時間で確認するには、`steps` と `save_every` を両方 1 にします。
+
+目的に合うコマンドを 1 つ選びます。
 
 ```sh
 python run.py config/examples/moss_canvas/pair.yaml
@@ -57,11 +59,17 @@ python run.py config/examples/moss_canvas/joint.yaml
 python run.py config/examples/moss_canvas/layers.yaml
 ```
 
-aligned は面の座標を重ね、continuous は横続きにします。各面の画像は全画像と自分の文を参照します。
-text_to_image を有効にすると文から同じ面の画像も参照できます。
-individual_encode は面ごとに VAE を適用し、境界をまたぐ混色を防ぎます。
-rgba には入出力とも 4 チャンネルの VAE が必要です。fixed に指定した面は時刻 0 の参照として扱い、他の面だけを生成します。
-2 層分離の場合は layers の画像と JSON から効果面を外し、対応する 2 層用の重みと指示を使用します。
+### 必要に応じて変更する設定
+
+| 設定 | 効果 |
+| --- | --- |
+| `layout` | `aligned` は各面の中心を揃え、`continuous` は横続きに配置します。 |
+| `text_to_image` | 有効にすると、指示文を処理するときに対応する面の画像も参照します。 |
+| `individual_encode` | 面ごとに画像を圧縮し、隣の面の色が境界に混ざるのを防ぎます。 |
+| `rgba` | 透明度を含む画像を読み込みます。入出力ともに 4 チャンネルの VAE が必要です。 |
+| `fixed` | 指定した名前の面を入力として固定し、ほかの面だけを生成します。 |
+
+背景と人物の 2 層に分ける場合は、学習画像と JSON の両方からエフェクトの面を外します。推論には同じ面構成で学習した LoRA を使います。
 
 画風変換で固定面を縮小して右にずらす場合は、canvas_set に `fixed_size_range: [16, 32]` と `fixed_gap_range: [0, 16]` を追加します。
 単位は 16 px のトークンです。元の PNG から固定面を切り出し、画素を縮小してから再エンコードします。推論では `--fixed-size 24 --fixed-gap 8` のように指定します。
@@ -75,14 +83,10 @@ CUDA と bf16 を使用します。下記の LoRA は各学習で保存したフ
 ```sh
 python scripts/moss_canvas.py config/examples/moss_canvas/pair.yaml --lora pair.safetensors --prompt "A watercolor illustration." --out results/pair
 python scripts/moss_canvas.py config/examples/moss_canvas/joint.yaml --lora joint.safetensors --key 00001 --out results/joint
-python scripts/moss_canvas.py config/examples/moss_canvas/layers.yaml --lora layers.safetensors --key 00001 --input composite.png --out results/layers --model models/moss_image_sft_turbo_int8_convrot.safetensors --steps 8 --shift 3
+python scripts/moss_canvas.py config/examples/moss_canvas/layers.yaml --lora layers.safetensors --key 00001 --input composite.png --out results/layers
 ```
 
-SFT の既定値は 28 ステップ、shift 5、seed 42、各面 512 px です。学習時の sample 設定は使いません。
-推論は各ステップで生成対象の面を一緒に更新し、最後に各面を個別にデコードします。
-3 層分離の出力は panel_1 が背景、panel_2 が前景、panel_3 が効果です。
-
-冒頭の作例は、3 層分離の実験で学習した LoRA を使ったものです。公開用の設定例は新規学習の出発点です。分離の精度や必要な学習ステップ数は、使用するモデルや学習データによって変わります。
+3 層分離のコマンドでは、`composite.png` を分離したい画像に置き換えます。生成後は `results/layers` にある `panel_1.png`（背景）、`panel_2.png`（人物）、`panel_3.png`（エフェクト）を順に重ねて確認できます。
 
 ## テスト
 

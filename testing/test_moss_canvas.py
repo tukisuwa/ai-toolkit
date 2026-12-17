@@ -52,7 +52,7 @@ class CanvasTest(unittest.TestCase):
         cpu = torch.device("cpu")
         state = SimpleNamespace(
             model=model, transformer=model, device_torch=cpu, torch_dtype=torch.float32,
-            is_edit=False, kv_cache=False, canvas_pair={"a_text": "left"},
+            is_edit=False, kv_cache=False, spatial_reference=False, canvas_pair={"a_text": "left"},
             canvas_a_embeds=torch.randn(1, 16), canvas_set=None,
         )
         caption = SimpleNamespace(text_embeds=[torch.randn(2, 16)])

@@ -204,6 +204,13 @@ class MossImageModel(BaseModel):
         # canvas_set: {manifest, layout}. manifest maps image stem -> {texts: [...], r: [...]} for the
         # 2-5 canvases laid side by side in that image; the dataset caption is not used
         self.canvas_set = kw.get('canvas_set')
+        self.spatial_reference = bool(kw.get("spatial_reference", False))
+        self.independent_refs = bool(kw.get("independent_refs", False))
+        self.spatial_store = None
+        if self.spatial_reference and (self.is_edit or self.kv_cache or self.canvas_pair or self.canvas_set):
+            raise ValueError("spatial_reference is separate from edit, kv_cache and canvas modes")
+        if self.independent_refs and not (self.is_edit and self.kv_cache):
+            raise ValueError("independent_refs requires edit and kv_cache")
         if self.canvas_set and (self.canvas_pair or self.is_edit or self.kv_cache):
             raise ValueError('canvas_set is a separate T2I conditioning mode')
         if self.canvas_set and self.canvas_set.get("individual_encode"):
@@ -333,6 +340,7 @@ class MossImageModel(BaseModel):
             path = resolve_hub_file(
                 path, hf_token=HF_TOKEN, status_fn=self.print_and_status_update
             )
+        self._resolved_vae_path = path
         state_dict = load_file(path)
         if any(k.startswith("encoder.down_blocks.") for k in state_dict):
             state_dict = convert_diffusers_state_dict(state_dict)
@@ -346,6 +354,16 @@ class MossImageModel(BaseModel):
         self.print_and_status_update("Loading MOSS-Image model")
 
         transformer = self._load_transformer()
+        transformer.independent_refs = self.independent_refs
+        merge = self.model_config.model_kwargs.get('merge_loras', [])
+        if merge:
+            from .src.frozen_lora import merge_loras_into_bf16
+            merge_record_dir = self.model_config.model_kwargs.get('merge_lora_record_dir')
+            self.merge_lora_info = merge_loras_into_bf16(transformer, merge, record_dir=merge_record_dir)
+            self.print_and_status_update(
+                f"Merged {self.merge_lora_info['adapters']} LoRA(s) into BF16 transformer before quantization "
+                f"(modules={self.merge_lora_info['modules_merged']}, projections={self.merge_lora_info['projections']})"
+            )
         # quantize + offload + placement, all driven by model_config
         transformer.aitk_post_load(**self.component_load_kwargs("transformer"))
         frozen = self.model_config.model_kwargs.get('frozen_loras', [])
@@ -403,6 +421,8 @@ class MossImageModel(BaseModel):
         if self.model.device == torch.device("cpu"):
             self.model.to(self.device_torch)
 
+        if self.spatial_reference:
+            raise ValueError("Disable training previews and use scripts/moss_reference.py with --key")
         if self.canvas_pair or self.canvas_set:
             raise ValueError("Disable single-image previews and use scripts/moss_canvas.py")
         sc = self.get_bucket_divisibility()
@@ -457,6 +477,16 @@ class MossImageModel(BaseModel):
         if kw.get("match_target_res", False) and target_pixels:
             return int(target_pixels)
         return int(kw.get("control_image_max_pixels", 1024 * 1024))
+
+    def load_spatial_references(self, key):
+        if self.spatial_store is None:
+            from .src.spatial_reference import SpatialReferenceStore
+            kw = self.model_config.model_kwargs
+            self.spatial_store = SpatialReferenceStore(
+                kw["spatial_manifest"], kw["spatial_cache_dir"], self._resolved_vae_path,
+                kw.get("reference_resolution", 512),
+            )
+        return self.spatial_store.load(self, key)
 
     def _encode_ref_latents(
         self, control_tensors, target_pixels: Optional[int] = None
@@ -548,6 +578,11 @@ class MossImageModel(BaseModel):
             if t.shape[0] != batch_size:
                 t = t.expand(batch_size)
             ref_latents = None
+            spatial_refs = None
+            if self.spatial_reference:
+                if batch is None or batch_size != 1 or len(batch.file_items) != 1:
+                    raise ValueError("Spatial reference training requires batch size 1 with dataset items")
+                ref_latents, spatial_refs = self.load_spatial_references(Path(batch.file_items[0].path).stem)
             canvas_pair = None
             if self.canvas_pair:
                 if batch_size != 1:
@@ -627,6 +662,7 @@ class MossImageModel(BaseModel):
             isolate_refs=self.kv_cache,
             canvas_pair=canvas_pair,
             canvas_set=canvas_set,
+            spatial_refs=spatial_refs,
         )
 
     def _chat(self, content: str) -> str:
