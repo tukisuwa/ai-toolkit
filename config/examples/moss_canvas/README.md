@@ -22,6 +22,23 @@
 2. MOSS-Image 本体、対応するテキストエンコーダー、画像を圧縮・復元する VAE を用意します。設定例は事前量子化済みの ConvRot INT8 を使います。RGB 用と RGBA 用で VAE が異なります。
 3. **学習する場合**は、覚えさせたい関係を示す画像の組を用意します。**推論する場合**は、その関係を学習した追加重み（LoRA）が必要です。用意できていれば [推論](#推論) に進めます。重みがない場合でも [テスト](#テスト) は実行できます。
 
+### 透過画像用の VAE を準備する
+
+[joint.yaml](joint.yaml) と [layers.yaml](layers.yaml) では、学習時も生成時も **入出力が 4 チャンネルの RGBA 対応 VAE** を使います。通常の RGB 用 VAE は透明度を扱えません。RGB 画像だけを扱う [pair.yaml](pair.yaml) では、この手順を省けます。
+
+1. Hugging Face の [trmz/flux2-klein-alpha の VAE](https://huggingface.co/trmz/flux2-klein-alpha/blob/main/vae/diffusion_pytorch_model.safetensors) から `vae/diffusion_pytorch_model.safetensors` をダウンロードします。
+2. 設定例をそのまま使う場合は、ファイル名を `flux2_klein_alpha_rgba_vae.safetensors` に変更し、`run.py` と同じ階層にある `models` フォルダに保存します。
+3. YAML の `model.vae_path` が保存先と一致し、`model.model_kwargs.rgba` が `true` になっていることを確認します。元のファイル名を使う場合は、`vae_path` を実際のパスに変更します。
+
+既存の `model` 欄で確認する項目は次の 2 つです。ほかの設定は残してください。
+
+```yaml
+model:
+  vae_path: ./models/flux2_klein_alpha_rgba_vae.safetensors
+  model_kwargs:
+    rgba: true
+```
+
 ## 設定の選び方
 
 コマンドは `run.py` があるフォルダで実行します。YAML は学習や生成の設定ファイルです。モデルとデータの保存場所を自分の環境に合わせて書き換えてください。

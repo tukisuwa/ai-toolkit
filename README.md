@@ -10,6 +10,10 @@ This unofficial AI Toolkit fork lets you train MOSS-Image to separate an illustr
 
 The three middle panels show the generated effects, foreground and background. The checkerboard indicates transparency. The image on the right shows the layers stacked together.
 
+> **透過画像の学習・生成には、入出力ともに 4 チャンネルの RGBA 対応 VAE が必要です。** 設定例では [FLUX.2 Klein Alpha の VAE](https://huggingface.co/trmz/flux2-klein-alpha/blob/main/vae/diffusion_pytorch_model.safetensors) を使います。[ダウンロード後の設定手順](config/examples/moss_canvas/README.md#透過画像用の-vae-を準備する)
+>
+> **Training and generating transparent images requires a four-channel RGBA VAE.** See the [download and setup instructions](config/examples/moss_canvas/README.en.md#set-up-the-rgba-vae).
+
 ## 目的に合う設定を選ぶ
 
 下の表は画像を生成するときの入出力です。学習データの作り方は各ガイドで説明しています。

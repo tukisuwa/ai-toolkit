@@ -26,6 +26,21 @@ The repository includes code and example configurations. Model weights, task LoR
 python -m unittest testing.test_moss_canvas
 ```
 
+### Set up the RGBA VAE
+
+Both [joint.yaml](joint.yaml) and [layers.yaml](layers.yaml) require four-channel input and output for training and sampling. A standard RGB VAE cannot preserve transparency. Skip this step for the RGB-only [pair.yaml](pair.yaml) example.
+
+1. Download `vae/diffusion_pytorch_model.safetensors` from [trmz/flux2-klein-alpha on Hugging Face](https://huggingface.co/trmz/flux2-klein-alpha/blob/main/vae/diffusion_pytorch_model.safetensors).
+2. To use the example paths, rename the file to `flux2_klein_alpha_rgba_vae.safetensors` and place it in the `models` directory next to `run.py`. To keep the original filename, set `vae_path` to the actual file path.
+3. Check these two fields in the existing `model` section and keep the other settings.
+
+```yaml
+model:
+  vae_path: ./models/flux2_klein_alpha_rgba_vae.safetensors
+  model_kwargs:
+    rgba: true
+```
+
 ## Train a LoRA
 
 1. Pack corresponding square panels side by side in a PNG. For three-layer separation, four 512 px panels make one 2048 by 512 RGBA strip. Because `resolution` in YAML is area-based, 2048 by 512 matches `resolution: [1024]` (the same pixel area as 1024 by 1024). Keep the composite and background opaque. Preserve the alpha channels of the foreground and effect.
